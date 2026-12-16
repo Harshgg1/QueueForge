@@ -6,11 +6,30 @@ import { randomUUID } from "node:crypto";
 
 export const createJob = async(req: Request, res: Response) => {
   const {title, type, payload } = req.body;
+  if (type === JobType.OCR) return res.status(400).json({ message: "Upload an image at /api/jobs/ocr" });
   if (type === JobType.CSV) return res.status(400).json({ message: "Upload a CSV at /api/jobs/csv" });
   const ownerId = req.user!.userId;
   const result = await createJobService({title, jobType: type, payload, ownerId});
   res.status(201).json(result);
 };
+
+export async function createOcrJob(req: Request, res: Response) {
+    const file = req.file;
+    const bytes = file?.buffer;
+    const png = bytes?.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"));
+    const jpeg = bytes?.subarray(0, 3).equals(Buffer.from("ffd8ff", "hex"));
+    const webp = bytes?.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP";
+    if (!file || (!png && !jpeg && !webp)) {
+        return res.status(400).json({ message: "Choose a PNG, JPEG or WebP image." });
+    }
+    const format = png ? "png" : jpeg ? "jpeg" : "webp";
+    const imagePath = `originals/ocr/${randomUUID()}.${format}`;
+    await uploadFile(imagePath, file.buffer, `image/${format}`);
+    const job = await createJobService({
+        title: file.originalname, jobType: JobType.OCR, ownerId: req.user!.userId, payload: { imagePath }
+    });
+    res.status(201).json(job);
+}
 
 export async function createCsvJob(req: Request, res: Response) {
     const file = req.file;

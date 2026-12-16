@@ -37,6 +37,7 @@ worker.on("failed", async (job, err) => {
     if (!job) return;
     const finalAttempt = job.attemptsMade >= (job.opts.attempts ?? 1);
     let message = "Processing failed. Please try again.";
+    if (err.message === "OCR_INVALID_IMAGE") message = "Choose a readable image up to 25 megapixels.";
     if (job.data.jobId && (err.message.startsWith("CSV_") || err.name === "CsvError")) {
         message = err.message === "CSV_TOO_LARGE"
             ? "CSV exceeds 256 columns or 250,000 cells."

@@ -6,6 +6,8 @@ import Link from "next/link";
 import UploadImage from "@/components/UploadImage";
 import UploadPdf from "@/components/UploadPdf";
 import UploadCsv from "@/components/UploadCsv";
+import UploadOcr from "@/components/UploadOcr";
+import { ScanText } from "lucide-react";
 import { useJobs } from "@/hooks/useJobs";
 import { useMe } from "@/hooks/useMe";
 import { useLogout } from "@/hooks/useLogout";
@@ -26,6 +28,7 @@ const typeConfig: Record<string, { label: string; icon: React.ReactNode }> = {
   IMAGE: { label: "Image", icon: <ImageIcon className="w-4 h-4" /> },
   PDF:   { label: "PDF",   icon: <FileText className="w-4 h-4" /> },
   CSV:   { label: "CSV",   icon: <FileSpreadsheet className="w-4 h-4" /> },
+  OCR:   { label: "Image OCR", icon: <ScanText className="w-4 h-4" /> },
 };
 
 export default function DashboardPage() {
@@ -158,7 +161,7 @@ export default function DashboardPage() {
         </div>
 
         {/* Upload section */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="p-4 rounded-xl border border-border bg-card hover:border-zinc-700 transition-colors space-y-3">
             <div className="flex items-center gap-2 text-foreground">
               <ImageIcon className="w-4 h-4" />
@@ -188,6 +191,15 @@ export default function DashboardPage() {
               Remove duplicates and summarize columns. UTF-8 with a header, up to 2 MB.
             </p>
             <UploadCsv />
+          </div>
+          <div className="min-w-0 p-4 rounded-xl border border-border bg-card hover:border-zinc-700 transition-colors space-y-3">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <ScanText className="w-4 h-4" /> Image OCR
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              Extract English text from PNG, JPEG or WebP images up to 5 MB and 25 megapixels.
+            </p>
+            <UploadOcr />
           </div>
         </div>
 

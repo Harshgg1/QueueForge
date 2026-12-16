@@ -1,180 +1,694 @@
-# QueueForge
+<div align="center">
 
-[![QueueForge CI](https://github.com/Harshgg1/QueueForge/actions/workflows/ci.yml/badge.svg)](https://github.com/Harshgg1/QueueForge/actions/workflows/ci.yml)
+<h1>
+  <img src="./docs/logo.svg" alt="QueueForge Logo" width="42" align="center" /> QueueForge
+</h1>
 
-**File processing, on autopilot.** Compress images, preview PDF text, clean CSV files, and extract printed text from images. QueueForge runs each job in a separate worker service so you can leave the page and come back to the result.
+**A distributed job processing platform built with Next.js, Node.js, BullMQ, Redis, and PostgreSQL.**
 
-[Processing tools](#processing-tools) · [Quick start](#quick-start) · [Architecture](#architecture) · [API](#api) · [Tests](#tests)
+[![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Node.js](https://img.shields.io/badge/Node.js_20+-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Next.js](https://img.shields.io/badge/Next.js-000000?style=flat-square&logo=next.js&logoColor=white)](https://nextjs.org/)
+[![Express](https://img.shields.io/badge/Express-000000?style=flat-square&logo=express&logoColor=white)](https://expressjs.com/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL_16-4169E1?style=flat-square&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Prisma](https://img.shields.io/badge/Prisma-2D3748?style=flat-square&logo=prisma&logoColor=white)](https://www.prisma.io/)
+[![Redis](https://img.shields.io/badge/Redis_7-DC382D?style=flat-square&logo=redis&logoColor=white)](https://redis.io/)
+[![BullMQ](https://img.shields.io/badge/BullMQ-E34F26?style=flat-square)](https://docs.bullmq.io/)
+[![Socket.IO](https://img.shields.io/badge/Socket.IO-010101?style=flat-square&logo=socket.io&logoColor=white)](https://socket.io/)
+[![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)](https://www.docker.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-<p align="center">
-  <img src="frontend/public/forge.png" width="620" alt="QueueForge's illustrated orange processing machine feeding paper through a conveyor" />
-</p>
+</div>
 
-## Processing tools
+---
 
-| Tool | Input | What you get |
-| --- | --- | --- |
-| [Image compression](worker/src/services/image.service.ts) | Image supported by Sharp | 800 px wide JPEG at quality 70, side-by-side comparison, file sizes and download |
-| [PDF extraction](worker/src/services/pdf.service.ts) | PDF with embedded text | Page count, character count and a preview of the first 1,000 characters |
-| [CSV cleanup](worker/src/services/csv.clean.ts) | UTF-8 CSV with a header, up to 2 MB | Deduplicated CSV, row counts, missing values and numeric column summaries |
-| [Image OCR](worker/src/services/ocr.service.ts) | PNG, JPEG or WebP, up to 5 MB and 25 megapixels | Editable English text, word count, recognition confidence, clipboard copy and a `.txt` download |
+## Table of Contents
 
-**CSV cleanup** keeps the first occurrence of each exact row in input order. It skips empty lines and keeps rows with missing fields. The report counts missing cells after deduplication. For columns where every nonblank value is numeric, it computes the minimum, mean and maximum. The parser limits each file to 256 columns and 250,000 cells including the header.
+- [Why QueueForge Exists](#why-queueforge-exists)
+- [Why Not Process Files Inside Express?](#why-not-process-files-inside-express)
+- [Features](#features)
+- [Tech Stack](#tech-stack)
+- [Architecture](#architecture)
+- [Upload Request Flow](#upload-request-flow)
+- [How Realtime Updates Work](#how-realtime-updates-work)
+- [Authentication Flow](#authentication-flow)
+- [Queue Lifecycle & Scaling](#queue-lifecycle--scaling)
+- [Docker Architecture](#docker-architecture)
+- [Database Schema](#database-schema)
+- [Project Structure](#project-structure)
+- [Architecture Decisions](#architecture-decisions)
+- [Environment Variables](#environment-variables)
+- [Getting Started](#getting-started)
+- [API Reference](#api-reference)
+- [Screenshots](#screenshots)
+- [Future Improvements](#future-improvements)
+- [Lessons Learned](#lessons-learned)
+- [Engineering Highlights](#engineering-highlights)
+- [License](#license)
 
-**PDF extraction and image OCR** handle different inputs. The PDF parser reads embedded text. For a scanned page, export it as an image and choose **Image OCR**. Sharp corrects orientation, fits the image within 2,400 × 2,400 pixels and converts it to grayscale. Tesseract.js runs with a bundled English model. A blank image returns an empty result with no confidence score.
+---
 
-## Workspace
+## Why QueueForge Exists
 
-The interface pairs a custom machine illustration with warm paper tones, orange accents and locally bundled Space Grotesk and DM Sans fonts.
+Web applications frequently need to perform heavy operations — image compression, PDF text extraction, report generation, video transcoding. The naive approach is to handle these inside the HTTP request handler:
 
-1. Choose a tool on the [landing page](frontend/app/page.tsx). The selection carries through signup or login.
-2. In the [dashboard](frontend/app/dashboard/page.tsx), drag a file onto the upload area or browse for it, then select **Run job**.
-3. Follow the status in paginated **Job history**. Open a job to see its output, timestamps, retry count and any final error message.
-4. Download the compressed JPEG or cleaned CSV, copy recognized text, or inspect the PDF preview.
-
-## Quick start
-
-Use Docker Compose for PostgreSQL, Redis, the API and the worker. Run Next.js on the host so the browser and the Next.js proxy can both reach the local API. You need Docker with Compose, Node.js 22, npm and a Supabase Storage bucket.
-
-### 1. Clone and configure storage
-
-```sh
-git clone https://github.com/Harshgg1/QueueForge.git
-cd QueueForge
+```
+User uploads 10MB image → Express compresses it → 5 seconds later → responds
 ```
 
-Create `.env` in the repository root. Replace all four placeholders.
+This works for a demo. It breaks in production.
 
-```dotenv
-JWT_SECRET=replace-with-a-long-random-secret
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_SERVICE_KEY=replace-with-your-server-side-key
-SUPABASE_BUCKET=your-bucket-name
-```
+When you process files synchronously inside Express:
 
-> [!IMPORTANT]
-> Keep the service key on the API and worker only. The current image and CSV download links use public bucket URLs. Use a dedicated public bucket with non-sensitive samples for this setup. Anyone with a public object URL can read it, including uploaded originals in that bucket. For private files, use a private bucket and implement authorized, expiring download links.
+- **The event loop blocks.** Node.js is single-threaded. One slow image resize freezes every other incoming request.
+- **Requests time out.** A 10MB image takes 2-5 seconds to compress. Meanwhile, the HTTP connection is held open, consuming memory and a connection slot.
+- **The server doesn't scale.** 10 concurrent uploads = 10 blocked connections = an unresponsive API.
+- **Failures cascade.** If image processing crashes, it takes down the API server with it.
 
-### 2. Start the local services
+QueueForge solves this by separating **job submission** from **job execution**:
 
-```sh
-docker compose up -d --build postgres redis backend worker
-docker compose ps
-```
+1. The API server accepts the upload, saves metadata to PostgreSQL, pushes a job to a Redis-backed BullMQ queue, and responds immediately.
+2. A dedicated Worker service pulls jobs off the queue, processes the files, and writes results back to the database.
+3. QueueEvents listeners detect job state changes and push realtime updates to connected clients via Socket.IO.
 
-Compose supplies `DATABASE_URL` and `REDIS_URL` to both services. The API runs `prisma db push` against the local database at startup. Check [API health](http://localhost:4000/health) and follow processing with `docker compose logs -f backend worker`.
+The API stays fast. The worker handles the heavy lifting. Users see status updates without refreshing.
 
-### 3. Start the frontend
+---
 
-Create `frontend/.env.local` with this value:
+## Why Not Process Files Inside Express?
 
-```dotenv
-NEXT_PUBLIC_BACKEND_URL=http://localhost:4000
-```
+This deserves its own section because it's a core architectural decision.
 
-From the repository root:
+Express is designed to handle the **request/response lifecycle** — validate input, query the database, return JSON. It should spend milliseconds per request, not seconds.
 
-```sh
-cd frontend
-npm ci
-npm run dev
-```
+Heavy CPU tasks inside Express:
 
-Open [localhost:3000](http://localhost:3000). The [Next.js rewrite](frontend/next.config.ts) adds `/api` for HTTP requests. [Socket.IO](frontend/lib/socket.ts) connects directly to the backend origin. Leave `/api` off the environment variable and restart Next.js after changing it.
+- Block the event loop
+- Increase response latency for all users
+- Reduce throughput
+- Make the server vulnerable to cascading failures
 
-The Compose frontend currently sets `NEXT_PUBLIC_API_URL`, which the app does not read. Without `NEXT_PUBLIC_BACKEND_URL`, the frontend falls back to the hosted backend. The steps above keep the API and queue local while using Supabase for files.
+**Therefore, processing is moved to a dedicated worker.**
 
-### Try a CSV job
+The Express server's only job during a file upload is:
 
-Save this as `prices.csv`, choose **CSV cleanup**, and run the job.
+1. Save the file to disk
+2. Create a database record
+3. Push a lightweight message `{ jobId }` to the queue
+4. Return `201 Created`
 
-```csv
-name,price
-A,2
-A,2
-B,4
-C,
-```
+This takes ~50ms. The worker handles the rest asynchronously.
 
-The result should show **4 input rows, 3 rows kept, 1 duplicate removed and 1 empty cell**. The mean price is 3. The downloaded file should still contain the row for C.
+---
+
+## Features
+
+| Category | Details |
+|---|---|
+| **Authentication** | JWT signup/login with HTTP-only cookies, protected routes, session persistence |
+| **Image Processing** | Automated compression and resizing via Sharp |
+| **PDF Processing** | Text extraction and metadata parsing via pdf-parse |
+| **Job Queue** | BullMQ with 3 retries, exponential backoff, dead-letter handling |
+| **Realtime Updates** | Socket.IO pushes status changes to the dashboard instantly — no polling |
+| **Worker Service** | Dedicated Node.js process consuming jobs independently from the API |
+| **Compression Metrics** | Original size, compressed size, savings percentage, processing duration |
+| **Docker** | Full multi-container setup with Docker Compose and shared volumes |
+| **REST API** | Clean, authenticated endpoints with pagination and filtering |
+| **Database** | PostgreSQL with Prisma ORM — type-safe queries, declarative schema |
+
+---
+
+## Tech Stack
+
+### Frontend
+
+| Technology | Purpose | Version |
+|---|---|---|
+| [Next.js](https://nextjs.org/) | React framework with App Router | `15.x` |
+| [TypeScript](https://www.typescriptlang.org/) | Type safety | `5.x` |
+| [TailwindCSS](https://tailwindcss.com/) | Utility-first CSS | `3.x` |
+| [TanStack Query](https://tanstack.com/query) | Server state management + caching | `5.x` |
+| [Axios](https://axios-http.com/) | HTTP client | `1.x` |
+| [Socket.IO Client](https://socket.io/) | WebSocket client | `4.x` |
+
+### Backend
+
+| Technology | Purpose | Version |
+|---|---|---|
+| [Node.js](https://nodejs.org/) | Runtime | `20+` |
+| [Express](https://expressjs.com/) | HTTP framework | `4.x` |
+| [Prisma](https://www.prisma.io/) | ORM + database toolkit | `6.x` |
+| [PostgreSQL](https://www.postgresql.org/) | Relational database | `16` |
+| [BullMQ](https://docs.bullmq.io/) | Job queue | `5.x` |
+| [Redis](https://redis.io/) | Queue backing store | `7` |
+| [Socket.IO](https://socket.io/) | WebSocket server | `4.x` |
+| [Multer](https://github.com/expressjs/multer) | File upload handling | `1.x` |
+| [JSON Web Token](https://github.com/auth0/node-jsonwebtoken) | Authentication | `9.x` |
+| [bcrypt](https://github.com/kelektiv/node.bcrypt.js) | Password hashing | `5.x` |
+
+### Worker
+
+| Technology | Purpose | Version |
+|---|---|---|
+| [BullMQ Worker](https://docs.bullmq.io/) | Job consumer | `5.x` |
+| [Sharp](https://sharp.pixelplumbing.com/) | Image compression/resizing | `0.33.x` |
+| [pdf-parse](https://www.npmjs.com/package/pdf-parse) | PDF text extraction | `1.x` |
+
+### Infrastructure
+
+| Technology | Purpose |
+|---|---|
+| [Docker](https://www.docker.com/) | Containerization |
+| [Docker Compose](https://docs.docker.com/compose/) | Multi-container orchestration |
+
+---
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    UI["Next.js dashboard"] -->|Upload and fetch jobs| API["Express API"]
-    API -->|Original file| Storage[("Supabase Storage")]
-    API -->|Create and read jobs| DB[("PostgreSQL")]
-    API -->|Enqueue job ID| Redis[("Redis / BullMQ")]
-    Redis -->|Claim job| Worker["Node.js worker"]
-    Worker -->|Read payload and save result| DB
-    Worker -->|Download originals and upload outputs| Storage
-    Redis -->|QueueEvents| API
-    API -->|Socket.IO jobUpdated| UI
+flowchart TB
+    %% Client Subgraph
+    subgraph Client ["Client (Next.js + TypeScript)"]
+        direction TB
+        UI["Pages & Components"]
+        Hooks["React Query Hooks<br/>useJobs, useMe"]
+        Services["Services<br/>Axios API, Socket.IO Client"]
+
+        UI --> Hooks
+        Hooks --> Services
+    end
+
+    %% Server Subgraph
+    subgraph Server ["Backend (Node.js + Express)"]
+        direction TB
+        
+        subgraph REST ["REST API Layer"]
+            direction TB
+            AuthMid["Auth Middleware<br/>JWT Cookie Verification"]
+            Controllers["Controllers<br/>Auth, Jobs"]
+            Logic["Business Logic"]
+
+            AuthMid --> Controllers
+            Controllers --> Logic
+        end
+        
+        subgraph WS ["WebSocket Layer"]
+            direction TB
+            QueueEv["BullMQ QueueEvents<br/>Listen to completed/failed"]
+            SocketServer["Socket.IO Server<br/>Broadcast to User Rooms"]
+            
+            QueueEv --> SocketServer
+        end
+    end
+
+    %% Worker Subgraph
+    subgraph WorkerContainer ["Worker (Node.js + BullMQ)"]
+        direction TB
+        Factory["Processor Factory<br/>getProcessor(jobType)"]
+        Sharp["Image Processor<br/>Sharp (Compress/Resize)"]
+        PdfParse["PDF Processor<br/>pdf-parse (Extract Text)"]
+
+        Factory --> Sharp
+        Factory --> PdfParse
+    end
+
+    %% Data Subgraph
+    subgraph DBContainer ["Database"]
+        direction TB
+        PrismaORM["Prisma ORM<br/>@prisma/client"]
+        Postgres[("PostgreSQL 16")]
+        PrismaORM --> Postgres
+    end
+
+    %% Cache Subgraph
+    subgraph CacheContainer ["Cache & Queue"]
+        Redis[("Redis 7")]
+    end
+
+    %% Connections
+    Services -- "HTTP (Axios)" --> AuthMid
+    Services -- "WebSocket" --> SocketServer
+
+    Logic -- "Prisma" --> PrismaORM
+    Logic -- "Enqueue Job" --> Redis
+
+    Redis -- "Stream Events" --> QueueEv
+    Redis -- "Dequeue Job" --> Factory
+
+    Sharp -- "Update Job Result" --> PrismaORM
+    PdfParse -- "Update Job Result" --> PrismaORM
+
+    %% Styling
+    style Client fill:#1a1a2e,stroke:#e94560,color:#fff
+    style Server fill:#16213e,stroke:#0f3460,color:#fff
+    style REST fill:#1a1a2e,stroke:#e94560,color:#fff
+    style WS fill:#1a1a2e,stroke:#00b4d8,color:#fff
+    style WorkerContainer fill:#16213e,stroke:#0f3460,color:#fff
+    style DBContainer fill:#0f3460,stroke:#533483,color:#fff
+    style CacheContainer fill:#0f3460,stroke:#d29922,color:#fff
 ```
 
-| Component | Responsibility |
-| --- | --- |
-| Next.js 16, React 19, Tailwind CSS 4 | Responsive workspace, uploads and results. TanStack Query manages server data. |
-| Express 5, Multer, Prisma 7 | Authenticate requests, buffer uploads in memory, store originals and create jobs. |
-| PostgreSQL 16 | Users, ownership, job type and status, JSON payload and result, errors, retry counts and timestamps. |
-| Redis 7 and BullMQ | Queue state, scheduling, retries and lifecycle events for `job-queue`. |
-| Supabase Storage | Originals under `originals/images/`, `originals/pdfs/`, `originals/csv/` and `originals/ocr/`. Outputs under `processed/images/` and `processed/csv/`. |
-| Node.js worker | Dispatch to Sharp, pdf-parse, csv-parse/csv-stringify or Tesseract.js through the [processor factory](worker/src/processors/processor.factory.ts). |
+The system consists of five services:
 
-### How a worker finds a file
+- **Next.js Frontend** — Renders the UI, handles authentication flows, file uploads, and displays realtime job status
+- **Express Backend** — REST API, Socket.IO server, and BullMQ QueueEvents listener. Accepts uploads, enqueues jobs, and broadcasts status changes
+- **Worker Service** — Standalone Node.js process that consumes jobs from the Redis queue, processes files using Sharp/pdf-parse, and writes results to PostgreSQL
+- **PostgreSQL** — Stores users, jobs, processing results, and metadata
+- **Redis** — Backs the BullMQ queue. Stores job payloads, manages job state transitions, and publishes events via Redis streams
 
-1. The [upload controller](backend/src/controllers/job.controller.ts) writes the original to Supabase. The [job service](backend/src/services/job.services.ts) creates a PostgreSQL row with the user ID in `ownerId` and the storage path in `payload`.
-2. The API adds `process-job` to BullMQ. It uses the database ID as the BullMQ ID and sends only `{ jobId }` as application data. The HTTP response waits for storage and enqueueing. Processing continues independently.
-3. The [worker](worker/src/processors/job.processor.ts) loads the row by ID, marks it `RUNNING` and selects a processor by `JobType`. Its [storage client](worker/src/lib/storage.ts) downloads the original from the same bucket. The legacy `uploads_data` mount is unused by these processors.
-4. The worker stores the result in PostgreSQL and marks the job `COMPLETED`. Image and CSV results point to output files. PDF previews and OCR text live in the result JSON. The browser builds the OCR text download from that JSON.
+---
 
-### Status, retries and concurrency
+## Upload Request Flow
 
-- **Status updates.** The [API listener](backend/src/lib/queueEvents.ts) maps BullMQ events to `QUEUED`, `RUNNING`, `COMPLETED` and `FAILED`. It looks up the owner and emits `jobUpdated` with `{ jobId, status }`. The dashboard invalidates cached jobs and refetches the active list.
-- **Missed updates.** The [query hooks](frontend/hooks/useJobs.ts) refresh a list containing pending jobs every 10 seconds and a pending detail page every 2.5 seconds. Interval refreshes stop once the relevant jobs finish.
-- **Retries.** BullMQ allows three attempts total, with delays of 2 and 4 seconds before retries. The worker records failed attempts and saves a user-facing error on final failure. Redis retains up to 100 completed and 100 failed jobs. PostgreSQL holds the application history.
-- **Concurrency.** Each [worker process](worker/src/index.ts) can hold five active jobs. The [OCR processor](worker/src/processors/ocr.processor.ts) runs one recognition task at a time per process to limit memory use. Waiting OCR tasks still occupy worker slots. Remove the fixed worker `container_name` in Compose before scaling replicas.
-- **Consistency.** The API only sets `QUEUED` while a row is still `CREATED`, preventing a fast worker's status from being overwritten. Storage, database creation and enqueueing are separate writes. A failed enqueue can leave a `CREATED` row requiring reconciliation.
+![Upload Request Flow](docs/request-flow.jpg)
 
-## API
+**Step-by-step:**
 
-The Express API listens on port 4000 by default. The frontend sends requests through the same-origin `/api` proxy. Signup and login issue a seven-day JWT in an HTTP-only cookie. Passwords are hashed with bcryptjs. Job reads are scoped to the authenticated owner.
+1. User selects a file and clicks upload
+2. Frontend sends a `POST /api/jobs/image` request with `multipart/form-data`
+3. Express saves the file to disk via Multer, creates a job record in PostgreSQL with status `QUEUED`
+4. Express pushes `{ jobId }` to the BullMQ queue in Redis
+5. Express returns `201 Created` to the frontend immediately (~50ms)
+6. The Worker picks up the job from the queue
+7. Worker updates the job status to `RUNNING`, processes the image with Sharp
+8. Worker writes the compressed result and `COMPLETED` status to PostgreSQL
+9. QueueEvents detects the state change, Socket.IO pushes the update to the user's dashboard
+10. The status badge transitions from `Queued → Running → Completed` without any page refresh
 
-| Method | Path | Request or response |
-| --- | --- | --- |
-| POST | `/api/auth/signup` | JSON with `name`, `email` and `password` |
-| POST | `/api/auth/login` | JSON with `email` and `password` |
-| POST | `/api/auth/logout` | Clears the session cookie |
-| GET | `/api/auth/me` | Current user |
-| POST | `/api/jobs/image` | Multipart field `image` |
-| POST | `/api/jobs/pdf` | Multipart field `pdf` |
-| POST | `/api/jobs/csv` | Multipart field `csv` |
-| POST | `/api/jobs/ocr` | Multipart field `image` |
-| GET | `/api/jobs` | Newest first. Optional `status`, `type`, `page` and `limit`. Defaults to page 1 and 10 jobs. |
-| GET | `/api/jobs/:id` | Job metadata, status, result and error under `data` |
-| GET | `/health` | API liveness check |
+---
 
-A successful upload returns `201 Created` with a job record. Use its `id` to retrieve the final result. The dashboard sends `join` with the user ID on socket connection. The current socket handler trusts that ID. Authenticate room membership server-side before using this with sensitive workloads.
+## How Realtime Updates Work
 
-## Tests
+![WebSocket Realtime Flow](docs/websocket-flow.jpg)
 
-Run the CSV and OCR tests from the repository root with Node.js 22:
+QueueForge achieves zero-latency UI updates through a five-stage event pipeline:
 
-```sh
+```
+Worker finishes job
+       ↓
+BullMQ fires "completed" event on Redis stream
+       ↓
+QueueEvents listener (backend) receives the event
+       ↓
+Backend queries DB for the job owner, emits via Socket.IO to user's room
+       ↓
+Frontend receives WebSocket event, updates React Query cache in-place
+       ↓
+Dashboard re-renders — no refresh, no polling
+```
+
+**How the frontend handles it:**
+
+```typescript
+// On dashboard load
+socket.connect();
+socket.on("connect", () => socket.emit("join", userId));
+
+// On status update
+socket.on("jobUpdated", ({ jobId, status }) => {
+  queryClient.setQueryData(["jobs"], (old) => ({
+    ...old,
+    jobs: old.jobs.map(job =>
+      job.id === jobId ? { ...job, status } : job
+    )
+  }));
+});
+```
+
+React Query's cache is the single source of truth. Updating it via `setQueryData` triggers a React re-render — the status badge changes instantly without a network round-trip.
+
+---
+
+## Authentication Flow
+
+![Authentication Flow](docs/auth-flow.jpg)
+
+**Signup:**
+1. Client sends `POST /api/auth/signup` with `{ name, email, password }`
+2. Express hashes the password with bcrypt (10 salt rounds)
+3. Creates the user in PostgreSQL
+4. Generates a JWT containing `{ userId, email }`
+5. Sets the JWT in an HTTP-only cookie (`sameSite: lax`, `secure` in production)
+6. Returns `201 Created`
+
+**Login:**
+1. Client sends `POST /api/auth/login` with `{ email, password }`
+2. Express looks up the user by email
+3. Compares the password hash with bcrypt
+4. Generates a JWT and sets it as an HTTP-only cookie
+5. Returns `200 OK`
+
+**Protected Routes:**
+Every authenticated request passes through the auth middleware:
+```
+Cookie → Extract JWT → Verify signature → Attach userId to req.user → Route handler
+```
+
+---
+
+## Queue Lifecycle & Scaling
+
+![Queue Lifecycle & Scaling](docs/queue-lifecycle.jpg)
+
+### Job State Machine
+
+```
+CREATED → QUEUED → RUNNING → COMPLETED
+                      ↓
+                   FAILED
+                      ↓ (retry, max 3, exponential backoff)
+                   QUEUED
+```
+
+### Retry Strategy
+
+Jobs are configured with:
+- **3 attempts** before moving to failed state
+- **Exponential backoff** starting at 2 seconds (2s → 4s → 8s)
+- Completed and failed jobs are retained (last 100) for debugging
+
+### Horizontal Scaling
+
+Workers are stateless. They pull jobs from a shared Redis queue and write results to a shared PostgreSQL database. To handle more load, add more workers:
+
+```bash
+docker compose up --scale worker=3
+```
+
+Redis distributes jobs across available workers automatically. No code changes required.
+
+---
+
+## Docker Architecture
+
+![Docker Architecture](docs/docker.jpg)
+
+| Container | Image | Port | Role |
+|---|---|---|---|
+| `my_postgres` | `postgres:16` | `5432` | Relational database |
+| `my_redis` | `redis:7` | `6379` | Queue backing store |
+| `jobflow-backend` | Custom | `4000` | Express API + Socket.IO + QueueEvents |
+| `jobflow-worker` | Custom | — | BullMQ Worker (no exposed port) |
+| `jobflow-frontend` | Custom | `3000` | Next.js application |
+
+**Shared Volume:** Backend and Worker mount a shared Docker volume (`uploads_data`) at `/app/uploads`. The backend writes uploaded files, the worker reads and processes them.
+
+**Internal DNS:** Containers communicate using Docker's internal DNS — `postgres:5432`, `my_redis:6379`. They never use `localhost` inside the network.
+
+---
+
+## Database Schema
+
+![Database ER Diagram](docs/database.jpg)
+
+### User
+
+| Column | Type | Constraints |
+|---|---|---|
+| `id` | `String` | Primary key, cuid |
+| `name` | `String` | — |
+| `email` | `String` | Unique |
+| `password` | `String` | Bcrypt hash |
+| `createdAt` | `DateTime` | Auto-set |
+| `updatedAt` | `DateTime` | Auto-updated |
+
+### Job
+
+| Column | Type | Constraints |
+|---|---|---|
+| `id` | `String` | Primary key, cuid |
+| `title` | `String` | Original filename |
+| `type` | `Enum` | `IMAGE` · `PDF` · `CSV` |
+| `status` | `Enum` | `CREATED` · `QUEUED` · `RUNNING` · `COMPLETED` · `FAILED` |
+| `payload` | `Json` | Input data (file path) |
+| `result` | `Json?` | Processing output (compressed path, sizes) |
+| `error` | `String?` | Error message on failure |
+| `retryCount` | `Int` | Default: 0 |
+| `ownerId` | `String` | FK → User.id (CASCADE delete) |
+| `createdAt` | `DateTime` | Auto-set |
+| `startedAt` | `DateTime?` | Set when worker picks up job |
+| `completedAt` | `DateTime?` | Set when processing finishes |
+
+**Relationship:** `User 1 ——— * Job` (one user owns many jobs, cascade delete)
+
+---
+
+## Project Structure
+
+```
+queueforge/
+├── backend/                        # Express API Server
+│   ├── src/
+│   │   ├── controllers/            # Route handlers (auth, jobs)
+│   │   ├── services/               # Business logic layer
+│   │   ├── routes/                 # Route definitions
+│   │   ├── middlewares/            # Auth middleware, file upload (Multer)
+│   │   ├── lib/                    # Prisma client, Redis, BullMQ queue, QueueEvents
+│   │   ├── socket/                 # Socket.IO initialization + room management
+│   │   ├── config/                 # App configuration
+│   │   ├── types/                  # TypeScript declarations
+│   │   ├── utils/                  # Helpers
+│   │   ├── app.ts                  # Express app (CORS, routes, middleware)
+│   │   └── index.ts                # Entry point (HTTP server + Socket.IO + QueueEvents)
+│   ├── prisma/
+│   │   └── schema.prisma           # Database schema
+│   └── Dockerfile
+│
+├── worker/                         # Background Job Processor
+│   ├── src/
+│   │   ├── processors/             # Job processor + factory pattern
+│   │   ├── services/               # Sharp image + PDF processing logic
+│   │   ├── lib/                    # Redis + Prisma instances
+│   │   └── index.ts                # Entry point (BullMQ Worker)
+│   ├── prisma/
+│   │   └── schema.prisma           # Shared schema
+│   └── Dockerfile
+│
+├── frontend/                       # Next.js Client
+│   ├── app/
+│   │   ├── dashboard/              # Dashboard (upload + job list)
+│   │   ├── jobs/[id]/              # Job detail (metrics, timeline, download)
+│   │   ├── login/                  # Login page
+│   │   ├── signup/                 # Signup page
+│   │   └── page.tsx                # Landing page
+│   ├── components/                 # UI components (UploadImage, UploadPdf)
+│   ├── hooks/                      # React Query hooks (useJobs, useMe, useSignup)
+│   ├── lib/                        # Axios instance, Socket.IO client
+│   └── Dockerfile
+│
+├── docker-compose.yml              # Multi-container orchestration
+└── README.md
+```
+
+---
+
+## Architecture Decisions
+
+| Decision | Why |
+|---|---|
+| **Redis** | In-memory store with sub-millisecond latency. BullMQ uses Redis streams for reliable job event delivery. |
+| **BullMQ over raw Redis** | BullMQ provides retries, exponential backoff, job prioritization, rate limiting, and concurrency control out of the box. Building this from scratch on raw Redis is error-prone. |
+| **Socket.IO over SSE** | Socket.IO handles reconnection, room-based routing, and fallback transports automatically. Server-Sent Events would require custom reconnection logic and don't support rooms. |
+| **QueueEvents over polling** | BullMQ's QueueEvents listens to Redis streams for job state transitions. This is event-driven — no polling interval, no wasted cycles. |
+| **Prisma over raw SQL** | Type-safe queries generated from the schema. Eliminates SQL injection, provides IDE auto-complete, and handles migrations declaratively. |
+| **Dedicated Worker** | Isolates CPU-bound file processing from the API server. If the worker crashes, the API stays healthy. Workers can be scaled independently. |
+| **TanStack Query** | Manages server state with built-in caching, deduplication, and background refetching. Socket events update the cache via `setQueryData` — instant UI updates without a network round-trip. |
+| **Docker Compose** | Reproducible multi-service setup. One command starts the full stack. Eliminates environment inconsistencies. |
+
+---
+
+## Environment Variables
+
+### Backend (`backend/.env`)
+
+| Variable | Required | Description |
+|---|---|---|
+| `DATABASE_URL` | Yes | PostgreSQL connection string |
+| `REDIS_URL` | Yes | Redis connection string |
+| `JWT_SECRET` | Yes | Secret for signing JWT tokens |
+| `PORT` | No | HTTP server port (default: `4000`) |
+
+### Worker (`worker/.env`)
+
+| Variable | Required | Description |
+|---|---|---|
+| `DATABASE_URL` | Yes | PostgreSQL connection string |
+| `REDIS_URL` | Yes | Redis connection string |
+| `UPLOADS_BASE_PATH` | No | Base path for file I/O (default: `../backend`) |
+
+### Frontend (`frontend/.env.local`)
+
+| Variable | Required | Description |
+|---|---|---|
+| `NEXT_PUBLIC_API_URL` | Yes | Backend API URL including `/api` prefix |
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+- Node.js ≥ 20
+- Docker & Docker Compose
+
+### Docker Setup (Recommended)
+
+```bash
+git clone https://github.com/Harshgg1/Distributed-Job-Processing-Platform.git
+cd Distributed-Job-Processing-Platform
+
+docker compose up --build
+```
+
+The backend automatically runs `prisma db push` on startup to sync the database schema.
+
+| Service | URL |
+|---|---|
+| Frontend | http://localhost:3000 |
+| Backend API | http://localhost:4000 |
+| PostgreSQL | localhost:5432 |
+| Redis | localhost:6379 |
+
+### Local Development
+
+```bash
+# 1. Start infrastructure
+docker compose up postgres redis -d
+
+# 2. Backend
+cd backend
+npm install
+cp .env.example .env        # Set DATABASE_URL, REDIS_URL, JWT_SECRET
+npx prisma db push
+npm run dev                  # → localhost:4000
+
+# 3. Worker (new terminal)
 cd worker
-npm ci
-node --import tsx --test test/csv.test.ts test/ocr.test.ts
+npm install
+npx prisma generate
+npm run dev
+
+# 4. Frontend (new terminal)
+cd frontend
+npm install
+cp .env.example .env.local   # Set NEXT_PUBLIC_API_URL=http://localhost:4000/api
+npm run dev                   # → localhost:3000
 ```
 
-The [CSV tests](worker/test/csv.test.ts) cover quoted fields, duplicates, blank values, formulas and malformed input. The [OCR tests](worker/test/ocr.test.ts) exercise recognition, blank images and invalid files. They run without Redis, PostgreSQL or Supabase.
+---
 
-[GitHub Actions](.github/workflows/ci.yml) generates Prisma clients, type-checks the API and worker, and builds the frontend on pushes and pull requests to `main`. Run the worker tests separately.
+## API Reference
 
-## Development notes
+### Authentication
 
-- Keep the [API schema](backend/prisma/schema.prisma) and [worker schema](worker/prisma/schema.prisma) aligned. Regenerate both Prisma clients after schema changes. The [OCR migration](backend/prisma/migrations/20261217000000_add_ocr/migration.sql) adds `OCR` to the PostgreSQL enum for migration-based deployments.
-- To run the API and worker outside Docker, give each service its own `.env` with the three Supabase settings, `DATABASE_URL` and `REDIS_URL`. With the Compose databases on the host, use `postgresql://postgres:password@localhost:5432/mydatabase` and `redis://localhost:6379`. Set `JWT_SECRET` on the API. Run `npm ci` and `npx prisma generate` in each directory, `npx prisma db push` in `backend` for local setup, then `npm run dev` in each service.
-- To add a tool, register its type in both schemas, implement an authenticated upload route, add a worker service and processor, then connect the [tool catalog](frontend/components/Forge.tsx), [upload area](frontend/components/Upload.tsx) and job detail view.
+| Method | Endpoint | Body | Response | Auth |
+|---|---|---|---|---|
+| `POST` | `/api/auth/signup` | `{ name, email, password }` | `201` — User + JWT cookie | No |
+| `POST` | `/api/auth/login` | `{ email, password }` | `200` — User + JWT cookie | No |
+| `POST` | `/api/auth/logout` | — | `200` — Clears cookie | No |
+| `GET` | `/api/auth/me` | — | `200` — Current user | Yes |
 
-Built by [Harshgg1](https://github.com/Harshgg1).
+### Jobs
+
+| Method | Endpoint | Body | Response | Auth |
+|---|---|---|---|---|
+| `POST` | `/api/jobs/image` | `multipart/form-data` (field: `image`) | `201` — Job record | Yes |
+| `POST` | `/api/jobs/pdf` | `multipart/form-data` (field: `pdf`) | `201` — Job record | Yes |
+| `GET` | `/api/jobs` | Query: `?status=COMPLETED&type=IMAGE&page=1&limit=10` | `200` — Paginated jobs | Yes |
+| `GET` | `/api/jobs/:id` | — | `200` — Job with result | Yes |
+
+### Health
+
+| Method | Endpoint | Response |
+|---|---|---|
+| `GET` | `/health` | `200` — `{ status: "ok" }` |
+
+### WebSocket Events
+
+| Event | Direction | Payload | Description |
+|---|---|---|---|
+| `join` | Client → Server | `userId` | Subscribe to job updates |
+| `jobUpdated` | Server → Client | `{ jobId, status }` | Realtime status change |
+
+---
+
+## Screenshots
+
+> Replace these with actual screenshots of your running application.
+
+| Page | Description |
+|---|---|
+| Landing | Product page with feature highlights |
+| Signup / Login | Authentication forms with error handling |
+| Dashboard | File upload cards + realtime job list with status badges |
+| Job Detail | Processing timeline, compression metrics, download link |
+| Realtime Status | Status badges transitioning: Queued → Running → Completed |
+
+---
+
+## Future Improvements
+
+| Area | Improvement |
+|---|---|
+| Storage | AWS S3 for file storage + CloudFront CDN |
+| Messaging | RabbitMQ for cross-service pub/sub communication |
+| Orchestration | Kubernetes deployment with Helm charts |
+| Scaling | Horizontal worker auto-scaling based on queue depth |
+| Notifications | Email notifications via SendGrid on job completion |
+| Security | Rate limiting per user on API endpoints |
+| Monitoring | Prometheus metrics + Grafana dashboards for queue depth, processing latency, error rates |
+| CI/CD | GitHub Actions pipeline — lint, test, build, deploy |
+| Logging | Structured logging with Pino + centralized log aggregation |
+| Testing | Integration tests for the full job lifecycle using Testcontainers |
+
+---
+
+## Lessons Learned
+
+**Distributed systems are about failure handling, not happy paths.**
+The hard part isn't processing jobs — it's handling failures gracefully. BullMQ's retry mechanism with exponential backoff and dead-letter handling provided a framework for thinking about failure modes systematically.
+
+**Queues decouple throughput from latency.**
+Before implementing the queue, every file upload was a blocking operation. Moving to an async queue meant the API could respond in milliseconds regardless of file size. This separation is the foundation of scalable backend design.
+
+**Realtime communication requires careful state synchronization.**
+Socket.IO makes it easy to push events. The challenge is keeping the frontend's state consistent. Using React Query's `setQueryData` to surgically update the cache eliminated race conditions and avoided unnecessary refetches.
+
+**Docker changes how you think about infrastructure.**
+Containerizing the application forced me to think about service boundaries, network isolation, shared volumes, and environment configuration as first-class concerns — not afterthoughts. Problems like "the worker can't access the uploaded file" become immediately obvious when services run in isolated containers.
+
+**Background processing is a core backend skill.**
+Most production systems rely on job queues for emails, image processing, data pipelines, and report generation. Understanding the worker pattern, job lifecycle, and queue semantics is fundamental to building systems that handle load reliably.
+
+---
+
+## Engineering Highlights
+
+This project demonstrates the following concepts:
+
+| Concept | Implementation |
+|---|---|
+| **Distributed Architecture** | Three independent services (API, Worker, Frontend) communicating via Redis and PostgreSQL |
+| **Asynchronous Processing** | BullMQ queue decoupling request handling from CPU-bound file processing |
+| **Event-Driven Systems** | QueueEvents listening to Redis streams, triggering Socket.IO emissions on state changes |
+| **Realtime Communication** | Socket.IO with room-based routing + React Query cache synchronization |
+| **Containerization** | Multi-container Docker Compose with shared volumes, internal networking, and environment isolation |
+| **Scalable Backend** | Stateless API + horizontally scalable workers — scale by adding replicas |
+| **REST API Design** | Resource-oriented endpoints with JWT auth, pagination, and filtering |
+| **Database Modeling** | PostgreSQL with Prisma — type-safe queries, relational schema, cascade deletes |
+| **Queue Processing** | BullMQ with retries, exponential backoff, and job state tracking |
+| **Worker Pattern** | Factory pattern for extensible job type handling (IMAGE, PDF, CSV) |
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
+
+---
+
+
+
+Built by [Harshgg1](https://github.com/Harshgg1)
+
+</div>

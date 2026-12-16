@@ -8,8 +8,7 @@ export async function processPdf(jobRecord: any) {
     const buffer = await downloadFile(pdfPath);
 
     const parser = new PDFParse({ data: buffer });
-    const result = await parser.getText();
-    await parser.destroy();
+    const result = await parser.getText().finally(() => parser.destroy());
 
     const originalUrl = getPublicUrl(pdfPath);
 

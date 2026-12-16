@@ -10,7 +10,7 @@ export const createJobService = async({title, jobType, payload, ownerId}: {title
             type: jobType,
             payload,
             ownerId
-}
+        }
     });
 
     await jobQueue.add("process-job",
@@ -22,11 +22,12 @@ export const createJobService = async({title, jobType, payload, ownerId}: {title
             removeOnFail: 100,
         });
 
-    const updatedJob = await prisma.job.update({
-        where: { id: result.id },
+    // A worker may already have picked up the job.
+    await prisma.job.updateMany({
+        where: { id: result.id, status: JobStatus.CREATED },
         data: { status: JobStatus.QUEUED }
     });
-    return updatedJob;
+    return prisma.job.findUniqueOrThrow({ where: { id: result.id } });
 }
 export const getJobByIdService = async(jobId: string, ownerId: string) => {
     const job = await prisma.job.findUnique({ where: { id: jobId, ownerId } });

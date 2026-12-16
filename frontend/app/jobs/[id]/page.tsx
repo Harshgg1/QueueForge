@@ -3,6 +3,7 @@
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useJob } from "@/hooks/useJobs";
+import CsvResult from "@/components/CsvResult";
 import { useMe } from "@/hooks/useMe";
 import { useEffect } from "react";
 import { ChevronLeft, Download, Loader2, ArrowRight } from "lucide-react";
@@ -140,7 +141,7 @@ export default function JobDetailsPage() {
             {job.status === "COMPLETED" && job.result && (
               <div className="space-y-6">
                 
-                {job.type === "IMAGE" ? (
+                {job.type === "CSV" ? <CsvResult result={job.result} /> : job.type === "IMAGE" ? (
                   <div className="space-y-6">
                     {/* Stats Card */}
                     {job.result.originalSize && job.result.compressedSize && (

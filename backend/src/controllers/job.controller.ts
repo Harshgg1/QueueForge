@@ -2,13 +2,29 @@ import type { Request, Response } from "express";
 import { createJobService, getAllJobsService, getJobByIdService } from "../services/job.services";
 import { JobType } from "@prisma/client";
 import { uploadFile } from "../lib/storage";
+import { randomUUID } from "node:crypto";
 
 export const createJob = async(req: Request, res: Response) => {
   const {title, type, payload } = req.body;
+  if (type === JobType.CSV) return res.status(400).json({ message: "Upload a CSV at /api/jobs/csv" });
   const ownerId = req.user!.userId;
   const result = await createJobService({title, jobType: type, payload, ownerId});
   res.status(201).json(result);
 };
+
+export async function createCsvJob(req: Request, res: Response) {
+    const file = req.file;
+    if (!file?.size || !/\.csv$/i.test(file.originalname) || file.buffer.includes(0)) {
+        return res.status(400).json({ message: "Choose a non-empty UTF-8 CSV file." });
+    }
+    const ownerId = req.user!.userId;
+    const csvPath = `originals/csv/${randomUUID()}.csv`;
+    await uploadFile(csvPath, file.buffer, "text/csv");
+    const job = await createJobService({
+        title: file.originalname, jobType: JobType.CSV, ownerId, payload: { csvPath }
+    });
+    res.status(201).json(job);
+}
 
 export const getJobById = async(req: Request, res: Response) => {
   const result = await getJobByIdService(req.params.id as string, req.user!.userId);

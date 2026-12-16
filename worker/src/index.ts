@@ -1,5 +1,4 @@
-import dotenv from "dotenv";
-dotenv.config();
+import "dotenv/config";
 
 import  express  from "express";
 import {Worker} from "bullmq";
@@ -34,29 +33,29 @@ worker.on("completed", (job) => {
 }
 );
 worker.on("failed", async (job, err) => {
+    console.error("Job attempt failed", job?.id, err);
+    if (!job) return;
+    const finalAttempt = job.attemptsMade >= (job.opts.attempts ?? 1);
+    let message = "Processing failed. Please try again.";
+    if (job.data.jobId && (err.message.startsWith("CSV_") || err.name === "CsvError")) {
+        message = err.message === "CSV_TOO_LARGE"
+            ? "CSV exceeds 256 columns or 250,000 cells."
+            : "Check the CSV header, quotes and number of fields per row.";
+    }
+    if (err.name === "PasswordException") message = "Upload a PDF without password protection.";
+    if (err.name === "InvalidPDFException") message = "The PDF is invalid or damaged.";
+    if (err.message.startsWith("Supabase download failed")) message = "Could not download the uploaded file.";
 
     await prisma.job.update({
-        where: {
-            id: job!.data.jobId,
-        },
+        where: { id: job.data.jobId },
         data: {
-            retryCount: job!.attemptsMade,
-        },
-    });
-
-    if (job!.attemptsMade === job!.opts.attempts) {
-
-        await prisma.job.update({
-            where: {
-                id: job!.data.jobId,
-            },
-            data: {
+            retryCount: job.attemptsMade,
+            ...(finalAttempt && {
                 status: JobStatus.FAILED,
                 completedAt: new Date(),
-            },
-        });
-
-        console.log(`Job ${job!.id} permanently failed`);
-    }
+                error: message,
+            }),
+        },
+    }).catch(error => console.error("Could not record job failure", job.id, error));
 });
 console.log("Worker started...");

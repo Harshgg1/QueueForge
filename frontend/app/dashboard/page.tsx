@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import UploadImage from "@/components/UploadImage";
 import UploadPdf from "@/components/UploadPdf";
+import UploadCsv from "@/components/UploadCsv";
 import { useJobs } from "@/hooks/useJobs";
 import { useMe } from "@/hooks/useMe";
 import { useLogout } from "@/hooks/useLogout";
@@ -69,14 +70,8 @@ export default function DashboardPage() {
                     )
                 };
             });
-            // Also update specific job cache if it exists
-            queryClient.setQueryData(["jobs", data.jobId], (oldData: any) => {
-                if (!oldData || !oldData.data) return oldData;
-                return {
-                    ...oldData,
-                    data: { ...oldData.data, status: data.status }
-                };
-            });
+            // A status event contains neither the result nor the failure reason.
+            queryClient.invalidateQueries({ queryKey: ["jobs", data.jobId] });
         });
     }
 
@@ -163,7 +158,7 @@ export default function DashboardPage() {
         </div>
 
         {/* Upload section */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <div className="p-4 rounded-xl border border-border bg-card hover:border-zinc-700 transition-colors space-y-3">
             <div className="flex items-center gap-2 text-foreground">
               <ImageIcon className="w-4 h-4" />
@@ -184,6 +179,15 @@ export default function DashboardPage() {
               Extract text and metadata from PDF files.
             </p>
             <UploadPdf />
+          </div>
+          <div className="min-w-0 p-4 rounded-xl border border-border bg-card hover:border-zinc-700 transition-colors space-y-3">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <FileSpreadsheet className="w-4 h-4" /> Upload CSV
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              Remove duplicates and summarize columns. UTF-8 with a header, up to 2 MB.
+            </p>
+            <UploadCsv />
           </div>
         </div>
 
@@ -213,7 +217,7 @@ export default function DashboardPage() {
               </div>
               <p className="text-sm font-medium text-foreground">No jobs yet</p>
               <p className="text-xs text-muted-foreground mt-1.5 max-w-[240px] mx-auto">
-                Upload your first image or PDF above to start processing.
+                Upload an image, PDF or CSV above to start processing.
               </p>
             </div>
           ) : (
